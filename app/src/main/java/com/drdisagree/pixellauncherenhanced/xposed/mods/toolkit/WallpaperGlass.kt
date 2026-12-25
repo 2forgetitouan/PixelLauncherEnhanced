@@ -67,6 +67,7 @@ object WallpaperGlass {
     private const val HOME_SCALE = 0.25f
     private const val HOME_NODE = "pleHomeBackdrop"
     private const val WALLPAPER_COPY = "ple_wallpaper"
+    private const val LIVE_BACKDROP = "/data/local/tmp/ple_backdrop"
     private const val SHARP_WIDTH = 720
     private const val SQRT_HALF = 0.70710677f
     private const val MASK_BLUR = 0.3f
@@ -415,7 +416,6 @@ object WallpaperGlass {
     fun captureHome(targets: List<View>, blurRadius: Float) {
         val root = targets.firstOrNull()?.rootView ?: return
         checkWallpaper(root.context)
-        if (liveWallpaper) return
         val base = sharpBase ?: smallBase ?: return
         val width = root.width
         val height = root.height
@@ -504,7 +504,7 @@ object WallpaperGlass {
         onOffsetsChanged()
     }
 
-    fun isAvailable(): Boolean = !liveWallpaper && smallBase != null
+    fun isAvailable(): Boolean = smallBase != null
 
     val isDepthBlurred: Boolean
         get() = depthBlur > 0f
@@ -557,7 +557,7 @@ object WallpaperGlass {
         }
         liveWallpaper = runCatching { WallpaperManager.getInstance(context).wallpaperInfo != null }
             .getOrDefault(false)
-        if (!liveWallpaper) load(context)
+        load(context)
     }
 
     private fun load(context: Context) {
@@ -571,7 +571,9 @@ object WallpaperGlass {
         val uid = Process.myUid()
 
         val path = copy.absolutePath
-        val script = "rm -f $path; cp /data/system/users/$userId/wallpaper $path && chown $uid:$uid $path && " +
+        val live = liveWallpaper
+        val source = if (live) LIVE_BACKDROP else "/data/system/users/$userId/wallpaper"
+        val script = "rm -f $path; cp $source $path && chown $uid:$uid $path && " +
                 "chmod 600 $path && chcon \"\$(stat -c %C ${copy.parent})\" $path"
 
         val info = "/data/system/users/$userId/wallpaper_info.xml"
@@ -581,7 +583,7 @@ object WallpaperGlass {
             lastCopyOutput = proxy.runCommand(
                 "sh -c '$script' 2>&1; [ -f $path ] || nsenter -t 1 -m -- sh -c '$script' 2>&1; ls -lZ $path 2>&1"
             ).joinToString(" / ")
-            val hints = runCatching {
+            val hints = if (live) emptyMap() else runCatching {
                 cropHints(proxy.runCommand("abx2xml $info - 2>/dev/null || cat $info").joinToString(" "))
             }.getOrNull().orEmpty()
             decode(copy, context.applicationContext, hints)
@@ -619,7 +621,7 @@ object WallpaperGlass {
                 lastCrop = crop
                 lastSource = decoded?.let { "file=${it.width}x${it.height} hints=${hints.size}" } ?: "builtIn"
                 val bitmap = decoded?.cropTo(crop)
-                    ?: builtInWallpaper(context)
+                    ?: (if (liveWallpaper) null else builtInWallpaper(context))
                     ?: return@runCatching null
                 lastSource += " used=${bitmap.width}x${bitmap.height}"
                 val aspect = bitmap.width.toFloat() / bitmap.height
@@ -662,7 +664,7 @@ object WallpaperGlass {
     fun ensureDisplay(host: View) {
         val key = configKey(host.resources.configuration)
         synchronized(lock) {
-            if (decodedConfig == key || decodedConfig == UNSET_CONFIG || loading || liveWallpaper) return
+            if (decodedConfig == key || decodedConfig == UNSET_CONFIG || loading) return
             decodedConfig = UNSET_CONFIG
         }
         invalidateWallpaper(host.context)
